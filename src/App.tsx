@@ -126,6 +126,13 @@ function App() {
   const [profil, setProfil] = useState<Profil | null>(null)
   const [hayons, setHayons] = useState<Hayon[]>([])
   const [mouvements, setMouvements] = useState<Mouvement[]>([])
+  const [pageHistorique, setPageHistorique] = useState(1)
+const [totalMouvements, setTotalMouvements] = useState(0)
+const [rechercheHistorique, setRechercheHistorique] = useState('')
+const [filtreType, setFiltreType] = useState('')
+const [dateDebut, setDateDebut] = useState('')
+const [dateFin, setDateFin] = useState('')
+const mouvementsParPage = 50
   const [modificationsFactures, setModificationsFactures] = useState<{
     id: number
     mouvement_id: number
@@ -240,19 +247,55 @@ function App() {
             setErreur('')
           }
       
-          const historique = await supabase
-            .from('mouvements')
-            .select(
-              'id, reference, serie, type, numero_facture, created_at'
-            )
-            .order('created_at', { ascending: false })
-            .limit(100)
-      
-          if (historique.error) {
-            console.error('Historique :', historique.error.message)
-          } else {
-            setMouvements(historique.data ?? [])
-          }
+          let requete = supabase
+  .from('mouvements')
+  .select(
+    'id, reference, serie, type, numero_facture, created_at',
+    { count: 'exact' }
+  )
+
+const recherche = rechercheHistorique.trim()
+
+if (recherche) {
+  const terme = recherche.replace(/[(),%_*"\\]/g, '')
+  if (terme) {
+    requete = requete.or(
+      `serie.ilike.%${terme}%,reference.ilike.%${terme}%,numero_facture.ilike.%${terme}%`
+    )
+  }
+}
+
+if (filtreType) {
+  requete = requete.eq('type', filtreType)
+}
+
+if (dateDebut) {
+  requete = requete.gte(
+    'created_at',
+    new Date(dateDebut + 'T00:00:00').toISOString()
+  )
+}
+
+if (dateFin) {
+  const fin = new Date(dateFin + 'T00:00:00')
+  fin.setDate(fin.getDate() + 1)
+  requete = requete.lt('created_at', fin.toISOString())
+}
+
+const historique = await requete
+  .order('created_at', { ascending: false })
+  .order('id', { ascending: false })
+  .range(
+    (pageHistorique - 1) * mouvementsParPage,
+    pageHistorique * mouvementsParPage - 1
+  )
+
+if (historique.error) {
+  console.error('Historique :', historique.error.message)
+} else {
+  setMouvements(historique.data ?? [])
+  setTotalMouvements(historique.count ?? 0)
+}
           const modifications = await supabase
           .from('historique_modifications_factures')
           .select('*')
@@ -266,7 +309,26 @@ function App() {
           setModificationsFactures(modifications.data ?? [])
         }
       }
+      useEffect(() => {
+        if (!session || !profil) return
+        if (profil.role !== 'admin' && profil.role !== 'sortie') return
+        if (page !== 'historique') return
       
+        const timer = setTimeout(() => {
+          void chargerDonnees()
+        }, 300)
+      
+        return () => clearTimeout(timer)
+      }, [
+        session?.user?.id,
+        profil?.role,
+        page,
+        pageHistorique,
+        rechercheHistorique,
+        filtreType,
+        dateDebut,
+        dateFin
+      ])
         const connexion = async () => {
           if (operation) return
           setOperation(true)
@@ -927,7 +989,68 @@ DHOLLANDIA MAROC
 {page === 'historique' && (estAdmin || profil.role === 'sortie') && (
   <section className="panneau">
     <h2>Historique des mouvements</h2>
+<div style={{ marginBottom: 20 }}>
+  <label>Rechercher un mouvement</label>
+  <input
+    type="text"
+    placeholder="Référence, numéro de série, BL ou facture..."
+    value={rechercheHistorique}
+    onChange={(e) => {
+      setRechercheHistorique(e.target.value)
+      setPageHistorique(1)
+    }}
+  />
 
+  <label>Type de mouvement</label>
+  <select
+    value={filtreType}
+    onChange={(e) => {
+      setFiltreType(e.target.value)
+      setPageHistorique(1)
+    }}
+  >
+    <option value="">Tous les mouvements</option>
+    <option value="Entrée">Entrées</option>
+    <option value="Sortie">Sorties</option>
+  </select>
+
+  <label>Date de début</label>
+  <input
+    type="date"
+    value={dateDebut}
+    onChange={(e) => {
+      setDateDebut(e.target.value)
+      setPageHistorique(1)
+    }}
+  />
+
+  <label>Date de fin</label>
+  <input
+    type="date"
+    value={dateFin}
+    onChange={(e) => {
+      setDateFin(e.target.value)
+      setPageHistorique(1)
+    }}
+  />
+
+  <button
+    className="bouton-principal"
+    onClick={() => {
+      setRechercheHistorique('')
+      setFiltreType('')
+      setDateDebut('')
+      setDateFin('')
+      setPageHistorique(1)
+    }}
+  >
+    Réinitialiser les filtres
+  </button>
+
+  <p>
+    <strong>{totalMouvements} mouvement(s) trouvé(s)</strong>
+  </p>
+</div>
     <div className="tableau">
       <table>
         <thead>
@@ -1015,7 +1138,38 @@ onClick={async () => {
       {mouvements.length === 0 && (
   <p>Aucun mouvement enregistré.</p>
 )}
-            </div>
+            </div><div style={{
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 15,
+  marginTop: 20,
+  flexWrap: 'wrap'
+}}>
+  <button
+    className="bouton-principal"
+    disabled={pageHistorique <= 1}
+    onClick={() => setPageHistorique(p => p - 1)}
+  >
+    Précédent
+  </button>
+
+  <strong>
+    Page {pageHistorique} sur{' '}
+    {Math.max(1, Math.ceil(totalMouvements / mouvementsParPage))}
+  </strong>
+
+  <button
+    className="bouton-principal"
+    disabled={
+      pageHistorique >=
+      Math.ceil(totalMouvements / mouvementsParPage)
+    }
+    onClick={() => setPageHistorique(p => p + 1)}
+  >
+    Suivant
+  </button>
+</div>
             <h2 style={{ marginTop: 30 }}>
   Historique des modifications de factures
 </h2>
