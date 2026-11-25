@@ -126,7 +126,17 @@ function App() {
   const [profil, setProfil] = useState<Profil | null>(null)
   const [hayons, setHayons] = useState<Hayon[]>([])
   const [mouvements, setMouvements] = useState<Mouvement[]>([])
-
+  const [modificationsFactures, setModificationsFactures] = useState<{
+    id: number
+    mouvement_id: number
+    serie: string
+    reference: string
+    ancienne_facture: string | null
+    nouvelle_facture: string | null
+    modifie_par: string
+    nom_utilisateur: string
+    date_modification: string
+  }[]>([])
   const [chargement, setChargement] = useState(true)
   const [operation, setOperation] = useState(false)
   const [erreur, setErreur] = useState('')
@@ -243,7 +253,19 @@ function App() {
           } else {
             setMouvements(historique.data ?? [])
           }
+          const modifications = await supabase
+          .from('historique_modifications_factures')
+          .select('*')
+          .order('date_modification', { ascending: false })
+          .limit(100)
+    
+        if (modifications.error) {
+          setModificationsFactures([])
+          setErreur('Traçabilité : ' + modifications.error.message)
+        } else {
+          setModificationsFactures(modifications.data ?? [])
         }
+      }
       
         const connexion = async () => {
           if (operation) return
@@ -532,7 +554,7 @@ Sortie de stock
 </button>
 )}
 
-{estAdmin && (
+{(estAdmin || profil.role === 'sortie') && (
 <button
 className={page === 'historique' ? 'actif' : ''}
 onClick={() => changerPage('historique')}
@@ -902,7 +924,7 @@ DHOLLANDIA MAROC
 
 )}
 
-{page === 'historique' && estAdmin && (
+{page === 'historique' && (estAdmin || profil.role === 'sortie') && (
   <section className="panneau">
     <h2>Historique des mouvements</h2>
 
@@ -933,7 +955,7 @@ DHOLLANDIA MAROC
               <td>
   {m.numero_facture || '-'}
 
-  {m.type === 'Sortie' && (
+  {m.type === 'Sortie' && (estAdmin || profil.role === 'sortie') && (
     <button
       type="button"
       style={{ marginLeft: 12 }}
@@ -994,6 +1016,43 @@ onClick={async () => {
   <p>Aucun mouvement enregistré.</p>
 )}
             </div>
+            <h2 style={{ marginTop: 30 }}>
+  Historique des modifications de factures
+</h2>
+
+<div className="tableau">
+  <table>
+    <thead>
+      <tr>
+        <th>Date de modification</th>
+        <th>Référence</th>
+        <th>Numéro de série</th>
+        <th>Ancien BL / Facture</th>
+        <th>Nouvelle facture</th>
+        <th>Modifié par</th>
+      </tr>
+    </thead>
+
+    <tbody>
+      {modificationsFactures.map(m => (
+        <tr key={m.id}>
+          <td>
+            {new Date(m.date_modification).toLocaleString('fr-FR')}
+          </td>
+          <td>{m.reference}</td>
+          <td>{m.serie}</td>
+          <td>{m.ancienne_facture || '-'}</td>
+          <td>{m.nouvelle_facture || '-'}</td>
+          <td><strong>{m.nom_utilisateur}</strong></td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+
+  {modificationsFactures.length === 0 && (
+    <p>Aucune modification enregistrée.</p>
+  )}
+</div>
           </section>
               )}
 
