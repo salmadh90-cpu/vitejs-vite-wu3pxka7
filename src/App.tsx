@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { supabase } from './supabase'
 import './App.css'
 
@@ -22,103 +22,80 @@ type Mouvement = {
   created_at: string
 }
 
-// Scanner natif sans dépendance externe : compatible avec les navigateurs
-// qui proposent BarcodeDetector. La saisie manuelle reste disponible sinon.
-type DetecteurCodeBarres = {
-  detect: (source: HTMLVideoElement) => Promise<Array<{ rawValue: string }>>
-}
-
-type ConstructeurDetecteur = new (options: { formats: string[] }) => DetecteurCodeBarres
-
+// Lecture de la photo via Google Vision et Supabase, sans code-barres.
 function ScannerCamera({ onScan, onFermer }: {
-  onScan: (valeur: string) => void
+  onScan: (serie: string, reference: string) => void
   onFermer: () => void
 }) {
-  const videoRef = useRef<HTMLVideoElement | null>(null)
-  const onScanRef = useRef(onScan)
-  const [message, setMessage] = useState('Ouverture de la caméra...')
-
-  useEffect(() => { onScanRef.current = onScan }, [onScan])
-
-  useEffect(() => {
-    let actif = true
-    let flux: MediaStream | null = null
-    let animation = 0
-    let detecte = false
-
-    const demarrer = async () => {
-      try {
-        const constructeur = (window as Window & {
-          BarcodeDetector?: ConstructeurDetecteur
-        }).BarcodeDetector
-        if (!constructeur) {
-          setMessage('Scanner non pris en charge par ce navigateur. Utilise la saisie manuelle ou un navigateur compatible.')
-          return
-        }
-        if (!navigator.mediaDevices?.getUserMedia) {
-          setMessage('Caméra indisponible : ouvre le site en HTTPS et autorise la caméra.')
-          return
-        }
-        const detecteur = new constructeur({
-          formats: ['code_128', 'code_39', 'ean_8', 'ean_13', 'itf']
-        })
-        flux = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } }, audio: false
-        })
-        if (!actif) { flux.getTracks().forEach(p => p.stop()); return }
-        const video = videoRef.current
-        if (!video) { flux.getTracks().forEach(p => p.stop()); return }
-        video.srcObject = flux
-        await video.play()
-        if (!actif) return
-        setMessage('Place le code-barres devant la caméra.')
-        let enCours = false
-        const lire = async () => {
-          if (!actif || detecte) return
-          if (!enCours && video.readyState >= 2) {
-            enCours = true
-            try {
-              const codes = await detecteur.detect(video)
-              if (!actif) return
-              for (const code of codes) {
-                const valeur = code.rawValue.trim()
-                if (/^\d{8}$/.test(valeur)) {
-                  detecte = true
-                  onScanRef.current(valeur)
-                  return
-                }
-                setMessage('Code lu : ' + valeur + '. Le numéro de série doit comporter 8 chiffres.')
-              }
-            } catch (e) { console.warn('Lecture du code-barres :', e) }
-            finally { enCours = false }
-          }
-          if (actif && !detecte) animation = requestAnimationFrame(lire)
-        }
-        animation = requestAnimationFrame(lire)
-      } catch (e) {
-        if (actif) setMessage('Impossible d’ouvrir la caméra : ' + String(e))
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('Photographie toute l’étiquette, à l’endroit et bien nette.')
+  const [candidats, setCandidats] = useState<string[]>([])
+  const [numero, setNumero] = useState('')
+  const [modele, setModele] = useState('')
+  const lire = async (file: File) => {
+    setBusy(true)
+    setCandidats([])
+    setNumero('')
+    setModele('')
+    const url = URL.createObjectURL(file)
+    try {
+      setMessage('Préparation de la photo…')
+      const img = new Image()
+      img.src = url
+      await img.decode()
+      const scale = Math.min(1, 2400 / Math.max(img.naturalWidth, img.naturalHeight))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale))
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('Canvas indisponible')
+      ctx.fillStyle = 'white'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+      const image = canvas.toDataURL('image/jpeg', 0.92).split(',')[1]
+      setMessage('Analyse de l’étiquette avec Google Vision…')
+      const { data, error } = await supabase.functions.invoke('scan-etiquette', {
+        body: { image },
+      })
+      if (error) {
+        let detail = error.message
+        try {
+          const response = await error.context?.json()
+          if (response?.error) detail = String(response.error)
+        } catch { /* conserver le message initial */ }
+        throw new Error(detail)
       }
+      if (!data || data.error) throw new Error(data?.error || 'Réponse OCR vide')
+      const nums: string[] = Array.isArray(data.numeros)
+        ? data.numeros.map(String).filter((n: string) => /^\d{8}$/.test(n)) : []
+      const suggestion = String(data.serie || '')
+      if (/^\d{8}$/.test(suggestion) && !nums.includes(suggestion)) nums.unshift(suggestion)
+      const ref = typeof data.reference === 'string' ? data.reference.toUpperCase() : ''
+      setCandidats([...new Set(nums)])
+      setNumero(/^\d{8}$/.test(suggestion) ? suggestion : nums[0] || '')
+      setModele(ref)
+      setMessage(!nums.length ? 'Aucun numéro de 8 chiffres détecté. Reprends une photo ou saisis le numéro manuellement.' : !ref ? 'Numéro détecté, mais référence introuvable. Vérifie et complète les champs.' : 'Vérifie le numéro EN GRAS et la référence avant de confirmer.')
+    } catch (e) {
+      console.error('Google Vision', e)
+      setMessage('Erreur de lecture : ' + (e instanceof Error ? e.message : String(e)) + '. Réessaie ou saisis manuellement.')
+    } finally {
+      URL.revokeObjectURL(url)
+      setBusy(false)
     }
-    void demarrer()
-    return () => {
-      actif = false
-      cancelAnimationFrame(animation)
-      flux?.getTracks().forEach(p => p.stop())
-      const video = videoRef.current
-      if (video) video.srcObject = null
-    }
-  }, [])
+  }
+  return <div className="scanner">
+    <p role="status">{message}</p>
+    <input aria-label="Photographier une étiquette" type="file" onClick={e => { e.currentTarget.value = '' }} accept="image/*" capture="environment" disabled={busy} onChange={e => { const f=e.target.files?.[0]; if(f) void lire(f) }} />
+    <label>Numéros détectés (choisir celui en gras)</label>
+    <div className="actions">{candidats.map(n => <button type="button" key={n} onClick={() => setNumero(n)} disabled={busy}>{n}</button>)}</div>
+    <label>Numéro de série en gras</label><input value={numero} onChange={e=>setNumero(e.target.value)} inputMode="numeric" />
+    <label>Référence détectée</label><input value={modele} onChange={e=>setModele(e.target.value.toUpperCase())} />
+    <div className="actions"><button className="bouton-principal" disabled={busy || !/^\d{8}$/.test(numero)} onClick={()=>onScan(numero,modele)}>Confirmer la lecture</button><button disabled={busy} onClick={onFermer}>Fermer</button></div>
+  </div>
+}
 
-  return (
-    <div style={{ margin: '16px 0', padding: 12, background: 'white', borderRadius: 10 }}>
-      <video ref={videoRef} muted playsInline autoPlay
-        style={{ width: '100%', maxWidth: 450, borderRadius: 8 }} />
-      <p role="status">{message}</p>
-      <button type="button" className="bouton-principal" onClick={onFermer}>
-        Fermer la caméra
-      </button>
-    </div>
-  )
+function Logo() {
+  return <div className="logo"><img src="/dhollandia-logo.png" alt="DHOLLANDIA" onError={e=>{e.currentTarget.style.display='none'}}/><h2>DHOLLANDIA</h2><span>MAROC · GESTION DE STOCK</span></div>
 }
 
 function App() {
@@ -155,6 +132,8 @@ const mouvementsParPage = 50
   const [recherche, setRecherche] = useState('')
   const [reference, setReference] = useState('')
   const [serie, setSerie] = useState('')
+  const [lot, setLot] = useState<{serie:string; reference:string}[]>([])
+  const [bilanLot, setBilanLot] = useState('')
   const [seriesSupplementaires, setSeriesSupplementaires] = useState<string[]>([])
   const [numeroFacture, setNumeroFacture] = useState('')
   const [cameraOuverte, setCameraOuverte] = useState(false)
@@ -180,6 +159,7 @@ const mouvementsParPage = 50
 
         if (!nouvelleSession) {
           setProfil(null)
+          setLot([])
           setHayons([])
           setMouvements([])
           setChargement(false)
@@ -461,16 +441,41 @@ alert(
       
         const changerPage = (nouvellePage: string) => {
           setCameraOuverte(false)
+          setSerie(''); setReference(''); setSeriesSupplementaires([])
           setPage(nouvellePage)
         }
       
-        const receptionScan = (numero: string) => {
-          setSerie(numero)
+        const receptionScan = (numero: string, modele: string) => {
           const existant = hayons.find(h => h.serie === numero)
-          if (existant) setReference(existant.reference)
+          if (page === 'sortie' && serie.trim()) {
+            if (![serie, ...seriesSupplementaires].includes(numero)) setSeriesSupplementaires(old => [...old, numero])
+          } else setSerie(numero)
+          setReference(existant?.reference || modele)
           setCameraOuverte(false)
         }
-      
+        const ajouterLot = () => {
+          const num = serie.trim(), ref = reference.trim().toUpperCase()
+          if (!/^\d{8}$/.test(num) || !ref) { alert('Vérifie la référence et les 8 chiffres du numéro de série.'); return }
+          if (lot.some(h=>h.serie===num) || hayons.some(h=>h.serie===num && h.statut==='En stock')) { alert('Ce hayon est déjà dans la liste ou en stock.'); return }
+          setLot(old=>[...old,{serie:num,reference:ref}]); setSerie(''); setReference(''); setBilanLot('')
+        }
+        const enregistrerLot = async () => {
+          if (operation || !lot.length) return
+          if (serie.trim() || reference.trim()) { alert('Ajoute d’abord le hayon en cours à la liste.'); return }
+          setOperation(true); setBilanLot('')
+          let ok = 0; const erreurs: string[] = []
+          try {
+            for (const h of lot) {
+              try {
+                const {error} = await supabase.rpc('mouvement',{p_type:'Entrée',p_serie:h.serie,p_reference:h.reference,p_numero_facture:null})
+                if(error) throw error
+                ok++; setLot(old=>old.filter(x=>x.serie!==h.serie))
+              } catch(e) { erreurs.push(h.serie + ' : ' + ((e as {message?:string})?.message || String(e))) }
+            }
+            await chargerDonnees()
+          } finally { setOperation(false); setBilanLot(`${ok} entrée(s) enregistrée(s). ` + erreurs.join(' | ')) }
+        }
+
         const exporterCSV = () => {
           const lignes = [
             ['Référence', 'Numéro de série', 'Statut'],
@@ -524,7 +529,7 @@ alert(
             <div className="application">
               <main className="contenu">
                 <section className="panneau formulaire">
-                  <h1>DHOLLANDIA MAROC</h1>
+                  <Logo />
                   <h2>Connexion à la gestion de stock</h2>
       
                   <label>Adresse e-mail</label>
@@ -577,10 +582,7 @@ return (
 return (
 <div className="application">
 <aside className="sidebar">
-<div className="logo">
-<h2>DHOLLANDIA</h2>
-<span>MAROC</span>
-</div>
+<Logo />
 
 <nav>
 <button
@@ -789,54 +791,17 @@ DHOLLANDIA MAROC
 
         {page === 'ajouter' && peutEntrer && (
           <section className="panneau formulaire">
-            <h2>Enregistrer une entrée</h2>
-            <p>
-              Scanne le code-barres ou saisis le numéro
-              de série du hayon.
-            </p>
-
-            <label>Référence du hayon</label>
-            <input
-              placeholder="Exemple : DHLM.15"
-              value={reference}
-              onChange={e => setReference(e.target.value)}
-            />
-
-            <button type="button" className="bouton-principal"
-              onClick={() => setCameraOuverte(v => !v)}>
-              {cameraOuverte ? 'Fermer le scanner' : '📷 Scanner avec le téléphone'}
-            </button>
-            {cameraOuverte && (
-              <ScannerCamera onScan={receptionScan} onFermer={() => setCameraOuverte(false)} />
-            )}
-
-            <label>Numéro de série / Code-barres</label>
-            <input
-              placeholder="Scanner ici"
-              value={serie}
-              onChange={e => setSerie(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter') {
-                  executerMouvement(
-                    'Entrée', serie, reference, ''
-                  )
-                }
-              }}
-            />
-
-            <button
-              className="bouton-principal"
-              disabled={operation}
-              onClick={() =>
-                executerMouvement(
-                  'Entrée', serie, reference, ''
-                )
-              }
-            >
-              {operation
-                ? 'Enregistrement...'
-                : "Enregistrer l'entrée"}
-            </button>
+            <h2>Entrées groupées</h2><p>Photographie chaque étiquette, vérifie les informations et ajoute le hayon à la liste.</p>
+            <button className="bouton-principal" disabled={operation} onClick={()=>setCameraOuverte(v=>!v)}>📷 Scanner une étiquette</button>
+            {cameraOuverte && <ScannerCamera onScan={receptionScan} onFermer={()=>setCameraOuverte(false)} />}
+            <label>Référence du hayon</label><input disabled={operation} value={reference} onChange={e=>setReference(e.target.value)} placeholder="DHLM.15" list="references-stock" />
+            <datalist id="references-stock">{[...new Set(hayons.map(h=>h.reference))].map(r=><option key={r} value={r}/>)}</datalist>
+            <label>Numéro de série en gras</label><input disabled={operation} value={serie} onChange={e=>setSerie(e.target.value)} inputMode="numeric" placeholder="26022214" />
+            <button disabled={operation} onClick={ajouterLot}>+ Ajouter à la liste</button>
+            <h2>Hayons à enregistrer ({lot.length})</h2>
+            <div className="tableau"><table><thead><tr><th>Référence</th><th>Série</th><th>Action</th></tr></thead><tbody>{lot.map(h=><tr key={h.serie}><td>{h.reference}</td><td>{h.serie}</td><td><button disabled={operation} onClick={()=>{if(serie || reference){alert('Termine la saisie en cours.');return} setSerie(h.serie);setReference(h.reference);setLot(old=>old.filter(x=>x.serie!==h.serie))}}>Modifier</button> <button disabled={operation} onClick={()=>setLot(old=>old.filter(x=>x.serie!==h.serie))}>Supprimer</button></td></tr>)}</tbody></table></div>
+            <button className="bouton-principal" disabled={operation || !lot.length || cameraOuverte} onClick={enregistrerLot}>{operation?'Enregistrement…':`Enregistrer les ${lot.length} hayons`}</button>
+            {bilanLot && <p role="status">{bilanLot}</p>}
           </section>
         )}
 
