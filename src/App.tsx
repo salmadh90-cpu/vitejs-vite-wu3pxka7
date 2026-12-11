@@ -476,10 +476,45 @@ alert(
           } finally { setOperation(false); setBilanLot(`${ok} entrée(s) enregistrée(s). ` + erreurs.join(' | ')) }
         }
 
-        const exporterCSV = () => {
+        const exporterCSV = async () => {
+          const dernieresSorties = new Map<string, string>()
+          const tailleLot = 500
+          let debut = 0
+        
+          while (true) {
+            const { data, error } = await supabase
+              .from('mouvements')
+              .select('serie, numero_facture, created_at, id')
+              .eq('type', 'Sortie')
+              .order('created_at', { ascending: false })
+              .order('id', { ascending: false })
+              .range(debut, debut + tailleLot - 1)
+        
+            if (error) {
+              alert('Erreur export : ' + error.message)
+              return
+            }
+        
+            for (const m of data ?? []) {
+              if (!dernieresSorties.has(m.serie)) {
+                dernieresSorties.set(m.serie, m.numero_facture ?? '')
+              }
+            }
+        
+            if (!data || data.length < tailleLot) break
+            debut += tailleLot
+          }
+        
           const lignes = [
-            ['Référence', 'Numéro de série', 'Statut'],
-            ...hayons.map(h => [h.reference, h.serie, h.statut])
+            ['Référence', 'Numéro de série', 'Statut', 'Traçabilité sortie (BL / FA)'],
+            ...hayons.map(h => [
+              h.reference,
+              h.serie,
+              h.statut,
+              h.statut === 'Sorti'
+                ? dernieresSorties.get(h.serie) ?? ''
+                : ''
+            ])
           ]
       
           const contenu = lignes
