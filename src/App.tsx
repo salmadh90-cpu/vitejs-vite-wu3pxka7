@@ -13,6 +13,7 @@ type Profil = {
   full_name: string
 }
 
+
 type Mouvement = {
   id: number
   reference: string
@@ -20,7 +21,11 @@ type Mouvement = {
   type: string
   numero_facture: string | null
   created_at: string
+  annule_le: string | null
+  annule_par: string | null
+  motif_annulation: string | null
 }
+
 
 // Lecture de la photo via Google Vision et Supabase, sans code-barres.
 function ScannerCamera({ onScan, onFermer }: {
@@ -230,7 +235,7 @@ const mouvementsParPage = 50
           let requete = supabase
   .from('mouvements')
   .select(
-    'id, reference, serie, type, numero_facture, created_at',
+    'id, reference, serie, type, numero_facture, created_at, annule_le, annule_par, motif_annulation',
     { count: 'exact' }
   )
 
@@ -486,6 +491,7 @@ alert(
               .from('mouvements')
               .select('serie, numero_facture, created_at, id')
               .eq('type', 'Sortie')
+              .is('annule_le', null)
               .order('created_at', { ascending: false })
               .order('id', { ascending: false })
               .range(debut, debut + tailleLot - 1)
@@ -1060,6 +1066,10 @@ DHOLLANDIA MAROC
             <th>Référence</th>
             <th>Numéro de série</th>
             <th>Facture</th>
+<th>Statut du mouvement</th>
+<th>Motif d'annulation</th>
+<th>Date d'annulation</th>
+<th>Action</th>
           </tr>
         </thead>
 
@@ -1078,7 +1088,7 @@ DHOLLANDIA MAROC
               <td>
   {m.numero_facture || '-'}
 
-  {m.type === 'Sortie' && (estAdmin || profil.role === 'sortie') && (
+  {m.type === 'Sortie' && !m.annule_le && (estAdmin || profil.role === 'sortie') && (
     <button
       type="button"
       style={{ marginLeft: 12 }}
@@ -1126,6 +1136,77 @@ onClick={async () => {
 
     >
       Modifier
+    </button>
+  )}
+</td>
+<td>
+  {m.annule_le ? (
+    <strong style={{ color: '#dc2626' }}>
+      Annulé
+    </strong>
+  ) : (
+    <span style={{ color: '#15803d' }}>
+      Validé
+    </span>
+  )}
+</td>
+
+<td>
+  {m.motif_annulation || '-'}
+</td>
+
+<td>
+  {m.annule_le
+    ? new Date(m.annule_le).toLocaleString('fr-FR')
+    : '-'}
+</td>
+<td>
+  {estAdmin && !m.annule_le &&
+    (m.type === 'Entrée' || m.type === 'Sortie') && (
+    <button
+      type="button"
+      style={{
+        backgroundColor: '#dc2626',
+        color: 'white',
+        border: 'none',
+        borderRadius: 6,
+        padding: '8px 12px',
+        cursor: 'pointer'
+      }}
+      onClick={async () => {
+        const motif = window.prompt(
+          `Motif d'annulation du mouvement ${m.type} pour le hayon ${m.serie} :`
+        )
+
+        if (motif === null) return
+
+        if (!motif.trim()) {
+          alert("Le motif d'annulation est obligatoire.")
+          return
+        }
+
+        if (!window.confirm(
+          `Confirmer l'annulation du mouvement pour le hayon ${m.serie} ?`
+        )) return
+
+        const { error } = await supabase.rpc(
+          'annuler_mouvement',
+          {
+            p_mouvement_id: m.id,
+            p_motif: motif.trim()
+          }
+        )
+
+        if (error) {
+          alert("Erreur : " + error.message)
+          return
+        }
+
+        await chargerDonnees()
+        alert('Mouvement annulé avec succès.')
+      }}
+    >
+      Annuler
     </button>
   )}
 </td>
